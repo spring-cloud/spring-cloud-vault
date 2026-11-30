@@ -38,6 +38,8 @@ public class VaultConfigLocation extends ConfigDataResource {
 	 */
 	public static final String VAULT_PREFIX = "vault:";
 
+	private final String contextPath;
+
 	private final SecretBackendMetadata secretBackendMetadata;
 
 	private final boolean optional;
@@ -59,13 +61,18 @@ public class VaultConfigLocation extends ConfigDataResource {
 	 * @since 3.0.4
 	 */
 	public VaultConfigLocation(String contextPath, PropertyTransformer propertyTransformer, boolean optional) {
+		this(contextPath, contextPath, propertyTransformer, optional);
+	}
+
+	VaultConfigLocation(String contextPath, String path, PropertyTransformer propertyTransformer, boolean optional) {
 
 		super(optional);
 
-		Assert.hasText(contextPath, "Location must not be empty");
-		validatePath(contextPath);
+		Assert.hasText(path, "Location must not be empty");
+		validatePath(path);
 
-		this.secretBackendMetadata = KeyValueSecretBackendMetadata.create(contextPath, propertyTransformer);
+		this.contextPath = contextPath;
+		this.secretBackendMetadata = KeyValueSecretBackendMetadata.create(path, propertyTransformer);
 		this.optional = optional;
 	}
 
@@ -79,6 +86,7 @@ public class VaultConfigLocation extends ConfigDataResource {
 		Assert.notNull(secretBackendMetadata, "SecretBackendMetadata must not be null");
 
 		validatePath(secretBackendMetadata.getPath());
+		this.contextPath = secretBackendMetadata.getPath();
 		this.secretBackendMetadata = secretBackendMetadata;
 		this.optional = optional;
 	}
@@ -103,14 +111,17 @@ public class VaultConfigLocation extends ConfigDataResource {
 		if (this.optional != that.optional) {
 			return false;
 		}
-		return ObjectUtils.nullSafeEquals(this.secretBackendMetadata.getName(), that.secretBackendMetadata.getName())
+		return ObjectUtils.nullSafeEquals(this.contextPath, that.contextPath)
+				&& ObjectUtils.nullSafeEquals(this.secretBackendMetadata.getName(),
+						that.secretBackendMetadata.getName())
 				&& ObjectUtils.nullSafeEquals(this.secretBackendMetadata.getPath(),
 						that.secretBackendMetadata.getPath());
 	}
 
 	@Override
 	public int hashCode() {
-		int result = ObjectUtils.nullSafeHashCode(this.secretBackendMetadata.getName());
+		int result = ObjectUtils.nullSafeHashCode(this.contextPath);
+		result = 31 * result + ObjectUtils.nullSafeHashCode(this.secretBackendMetadata.getName());
 		result = 31 * result + ObjectUtils.nullSafeHashCode(this.secretBackendMetadata.getPath());
 		result = 31 * result + (this.optional ? 1 : 0);
 		return result;
