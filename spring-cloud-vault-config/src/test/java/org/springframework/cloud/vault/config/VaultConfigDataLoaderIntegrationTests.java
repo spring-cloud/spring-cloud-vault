@@ -28,6 +28,8 @@ import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.cloud.vault.util.IntegrationTestSupport;
 import org.springframework.cloud.vault.util.Settings;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.vault.core.VaultKeyValueOperationsSupport;
+import org.springframework.vault.core.VaultOperations;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.fail;
@@ -42,13 +44,13 @@ public class VaultConfigDataLoaderIntegrationTests extends IntegrationTestSuppor
 	@BeforeEach
 	public void before() {
 
-		this.vaultRule.prepare()
-			.getVaultOperations()
-			.write("secret/my-config-loader", Collections.singletonMap("default-key", "default"));
+		VaultOperations operations = this.vaultRule.prepare().getVaultOperations();
+		operations.write("secret/my-config-loader", Collections.singletonMap("default-key", "default"));
 
-		this.vaultRule.prepare()
-			.getVaultOperations()
-			.write("secret/my-config-loader/cloud", Collections.singletonMap("default-key", "cloud"));
+		operations.opsForKeyValue("versioned", VaultKeyValueOperationsSupport.KeyValueBackend.KV_2)
+			.put("my-versioned-path", Collections.singletonMap("key", "versioned"));
+
+		operations.write("secret/my-config-loader/cloud", Collections.singletonMap("default-key", "cloud"));
 	}
 
 	@Test
@@ -62,6 +64,21 @@ public class VaultConfigDataLoaderIntegrationTests extends IntegrationTestSuppor
 				"--spring.config.import=vault:", "--spring.cloud.vault.token=" + Settings.token().getToken())) {
 
 			assertThat(context.getEnvironment().getProperty("default-key")).isEqualTo("cloud");
+		}
+	}
+
+	@Test
+	public void shouldConsiderPrefix() {
+
+		SpringApplication application = new SpringApplication(Config.class);
+		application.setWebApplicationType(WebApplicationType.NONE);
+		application.setAdditionalProfiles("cloud");
+
+		try (ConfigurableApplicationContext context = application.run("--spring.application.name=my-config-loader",
+				"--spring.config.import=vault:///versioned/my-versioned-path?prefix=example.",
+				"--spring.cloud.vault.token=" + Settings.token().getToken())) {
+
+			assertThat(context.getEnvironment().getProperty("example.key")).isEqualTo("versioned");
 		}
 	}
 

@@ -36,6 +36,7 @@ import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.core.annotation.AnnotationAwareOrderComparator;
 import org.springframework.core.annotation.MergedAnnotations;
 import org.springframework.core.io.support.SpringFactoriesLoader;
+import org.springframework.util.Assert;
 import org.springframework.util.ClassUtils;
 import org.springframework.util.StringUtils;
 import org.springframework.vault.core.util.PropertyTransformer;
@@ -120,16 +121,19 @@ public class VaultConfigDataLocationResolver implements ConfigDataLocationResolv
 			contextPath = contextPath.substring(1);
 		}
 
-		return Collections.singletonList(
-				new VaultConfigLocation(contextPath, getPropertyTransformer(contextPath), location.isOptional()));
+		UriComponents uriComponents = UriComponentsBuilder.fromUriString(contextPath).build();
+		String path = uriComponents.getPath();
+		Assert.hasText(path, "Location path must not be empty");
+
+		return Collections.singletonList(new VaultConfigLocation(contextPath, path,
+				getPropertyTransformer(uriComponents), location.isOptional()));
 	}
 
-	private static PropertyTransformer getPropertyTransformer(String contextPath) {
+	private static PropertyTransformer getPropertyTransformer(UriComponents uriComponents) {
 
-		UriComponents uriComponents = UriComponentsBuilder.fromUriString(contextPath).build();
 		String prefix = uriComponents.getQueryParams().getFirst("prefix");
 
-		if (StringUtils.hasText(prefix) && StringUtils.hasText(uriComponents.getPath())) {
+		if (StringUtils.hasText(prefix)) {
 			return PropertyTransformers.propertyNamePrefix(prefix);
 		}
 

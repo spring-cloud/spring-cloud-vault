@@ -109,10 +109,27 @@ public class VaultConfigDataLocationResolverUnitTests {
 				ConfigDataLocation.of("vault://my/context/path?prefix=myPrefix."), this.profilesMock);
 
 		assertThat(locations).hasSize(1);
-		assertThat(locations.get(0)
-			.getSecretBackendMetadata()
-			.getPropertyTransformer()
-			.transformProperties(Collections.singletonMap("key", "value"))).containsEntry("myPrefix.key", "value");
+		SecretBackendMetadata metadata = locations.get(0).getSecretBackendMetadata();
+		assertThat(metadata.getPath()).isEqualTo("my/context/path");
+		assertThat(metadata.getPropertyTransformer().transformProperties(Collections.singletonMap("key", "value")))
+			.containsEntry("myPrefix.key", "value");
+	}
+
+	@Test
+	public void shouldDistinguishLocations() {
+
+		VaultConfigDataLocationResolver resolver = new VaultConfigDataLocationResolver();
+
+		VaultConfigLocation foo = resolver
+			.resolveProfileSpecific(this.contextMock, ConfigDataLocation.of("vault://my/path?prefix=foo."),
+					this.profilesMock)
+			.get(0);
+		VaultConfigLocation bar = resolver
+			.resolveProfileSpecific(this.contextMock, ConfigDataLocation.of("vault://my/path?prefix=bar."),
+					this.profilesMock)
+			.get(0);
+
+		assertThat(foo).isNotEqualTo(bar);
 	}
 
 	@Test
