@@ -10,6 +10,10 @@ The ConfigData API is much more flexible as it allows specifying which configura
 NOTE: You can enable the bootstrap context either by setting the configuration property `spring.cloud.bootstrap.enabled=true` or by including the dependency `org.springframework.cloud:spring-cloud-starter-bootstrap`.
 Using the boostrap context should be only rarely required hence we recommend using the Config Data API for more flexibility regarding property source ordering.
 
+WARNING: With legacy bootstrap, a context refresh can obtain dynamic credentials in a temporary application context.
+Closing that context can revoke its Vault login token before the application uses the new credentials.
+Vault also revokes the dynamic secrets issued under that token, even when `spring.cloud.vault.config.lifecycle.enabled=false`.
+
 [[vault.configdata.locations]]
 == ConfigData Locations
 
