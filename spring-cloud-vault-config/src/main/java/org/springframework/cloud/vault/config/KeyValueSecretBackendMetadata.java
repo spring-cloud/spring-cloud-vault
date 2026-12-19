@@ -34,9 +34,12 @@ import org.springframework.vault.core.util.PropertyTransformers;
  * {@link SecretBackendMetadata} for the {@code kv} (key-value) secret backend.
  *
  * @author Mark Paluch
+ * @author iyuzhang
  * @since 2.0
  */
 public class KeyValueSecretBackendMetadata extends SecretBackendMetadataSupport implements SecretBackendMetadata {
+
+	private static final PropertyTransformer UNWRAP_DATA = UnwrappingPropertyTransformer.unwrap("data");
 
 	private final String path;
 
@@ -71,7 +74,7 @@ public class KeyValueSecretBackendMetadata extends SecretBackendMetadataSupport 
 		Assert.hasText(secretBackendPath, "Secret backend path must not be null or empty");
 		Assert.hasText(key, "Key must not be null or empty");
 
-		return create(String.format("%s/%s", secretBackendPath, key), UnwrappingPropertyTransformer.unwrap("data"));
+		return create(String.format("%s/%s", secretBackendPath, key), UNWRAP_DATA);
 	}
 
 	/**
