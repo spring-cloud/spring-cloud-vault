@@ -17,6 +17,7 @@
 package org.springframework.cloud.vault.config;
 
 import java.util.Collections;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -97,6 +98,7 @@ public class VaultConfigDataLoaderIntegrationTests extends IntegrationTestSuppor
 
 		try (ConfigurableApplicationContext context = application.run(
 				"--spring.config.import=vault:///secret/my-config-loader",
+				"--spring.cloud.vault.token=" + Settings.token().getToken(),
 				"--spring.cloud.vault.config.lifecycle.enabled=false")) {
 
 			assertThat(context.getEnvironment().getProperty("default-key")).isEqualTo("default");
@@ -116,6 +118,7 @@ public class VaultConfigDataLoaderIntegrationTests extends IntegrationTestSuppor
 
 		try (ConfigurableApplicationContext context = application.run(
 				"--spring.config.import=vault:///versioned/my-versioned-path?prefix=example.",
+				"--spring.cloud.vault.token=" + Settings.token().getToken(),
 				"--spring.cloud.vault.fail-fast=" + failFast)) {
 
 			ConfigurableEnvironment environment = context.getEnvironment();
@@ -135,6 +138,75 @@ public class VaultConfigDataLoaderIntegrationTests extends IntegrationTestSuppor
 			assertThat(environment.getProperty("example.key")).isEqualTo("rotated");
 			assertThat(refresher.refresh()).doesNotContain("example.key");
 			assertThat(environment.getProperty("example.key")).isEqualTo("rotated");
+		}
+	}
+
+	@Test
+	public void shouldRegisterAnExplicitlyUnregisteredSecretOnRefresh() {
+
+		SpringApplication application = new SpringApplication(Config.class);
+		application.setWebApplicationType(WebApplicationType.NONE);
+
+		try (ConfigurableApplicationContext context = application.run(
+				"--spring.config.import=vault:///secret/my-config-loader",
+				"--spring.cloud.vault.token=" + Settings.token().getToken())) {
+
+			ConfigurableEnvironment environment = context.getEnvironment();
+			LeaseAwareVaultPropertySource source = (LeaseAwareVaultPropertySource) environment.getPropertySources()
+				.get("secret/my-config-loader");
+			SecretLeaseContainer container = context.getBean(SecretLeaseContainer.class);
+			ContextRefresher refresher = context.getBean(ContextRefresher.class);
+			VaultOperations operations = prepare().getVaultOperations();
+
+			assertThat(container.unregister(source.getRequestedSecret())).isTrue();
+			operations.write("secret/my-config-loader", Collections.singletonMap("default-key", "updated"));
+			refresher.refresh();
+			assertThat(environment.getProperty("default-key")).isEqualTo("updated");
+
+			source = (LeaseAwareVaultPropertySource) environment.getPropertySources().get("secret/my-config-loader");
+			assertThat(container.unregister(source.getRequestedSecret())).isTrue();
+			operations.delete("secret/my-config-loader");
+			refresher.refresh();
+			assertThat(environment.getProperty("default-key")).isNull();
+		}
+	}
+
+	@Test
+	public void shouldUseTheCurrentPropertyMappingOnExplicitRotation() {
+
+		AtomicReference<String> target = new AtomicReference<>("original.key");
+		SpringApplication application = new SpringApplication(Config.class);
+		application.setWebApplicationType(WebApplicationType.NONE);
+		application.addBootstrapRegistryInitializer(
+				registry -> registry.register(VaultConfigurer.class, bootstrap -> configurer -> {
+					PropertyNameTransformer transformer = new PropertyNameTransformer();
+					transformer.addKeyTransformation("default-key", target.get());
+					configurer.add(KeyValueSecretBackendMetadata.create("secret/my-config-loader", transformer));
+				}));
+
+		try (ConfigurableApplicationContext context = application.run("--spring.config.import=vault://",
+				"--spring.cloud.vault.token=" + Settings.token().getToken())) {
+
+			ConfigurableEnvironment environment = context.getEnvironment();
+			ContextRefresher refresher = context.getBean(ContextRefresher.class);
+			assertThat(environment.getProperty("original.key")).isEqualTo("default");
+			refresher.refresh();
+			assertThat(environment.getProperty("original.key")).isEqualTo("default");
+
+			target.set("renamed.key");
+			refresher.refresh();
+			assertThat(environment.getProperty("original.key")).isNull();
+
+			rotateSecret(context, "rotated");
+			assertThat(environment.getProperty("original.key")).isNull();
+			assertThat(environment.getProperty("renamed.key")).isEqualTo("rotated");
+
+			target.set("original.key");
+			refresher.refresh();
+			assertThat(environment.getProperty("original.key")).isNotEqualTo("default");
+			rotateSecret(context, "latest");
+			assertThat(environment.getProperty("original.key")).isEqualTo("latest");
+			assertThat(environment.getProperty("renamed.key")).isNull();
 		}
 	}
 
@@ -183,6 +255,14 @@ public class VaultConfigDataLoaderIntegrationTests extends IntegrationTestSuppor
 
 			assertThat(context.getEnvironment().getProperty("default-key")).isNull();
 		}
+	}
+
+	private void rotateSecret(ConfigurableApplicationContext context, String value) {
+		prepare().getVaultOperations().write("secret/my-config-loader", Collections.singletonMap("default-key", value));
+		LeaseAwareVaultPropertySource source = (LeaseAwareVaultPropertySource) context.getEnvironment()
+			.getPropertySources()
+			.get("secret/my-config-loader");
+		context.getBean(SecretLeaseContainer.class).rotate(source.getRequestedSecret());
 	}
 
 	@SpringBootConfiguration(proxyBeanMethods = false)

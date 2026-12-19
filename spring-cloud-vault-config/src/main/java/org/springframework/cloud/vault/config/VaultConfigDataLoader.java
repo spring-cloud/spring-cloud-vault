@@ -52,6 +52,7 @@ import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.support.GenericApplicationContext;
 import org.springframework.core.env.PropertySource;
 import org.springframework.http.client.ClientHttpRequestFactory;
+import org.springframework.scheduling.TaskScheduler;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import org.springframework.util.ClassUtils;
 import org.springframework.util.ReflectionUtils;
@@ -75,6 +76,7 @@ import org.springframework.vault.client.WebClientBuilder;
 import org.springframework.vault.client.WebClientFactory;
 import org.springframework.vault.config.AbstractVaultConfiguration.ClientFactoryWrapper;
 import org.springframework.vault.core.ReactiveVaultTemplate;
+import org.springframework.vault.core.VaultOperations;
 import org.springframework.vault.core.VaultTemplate;
 import org.springframework.vault.core.env.LeaseAwareVaultPropertySource;
 import org.springframework.vault.core.lease.SecretLeaseContainer;
@@ -168,16 +170,19 @@ public class VaultConfigDataLoader implements ConfigDataLoader<VaultConfigLocati
 
 		if (vaultProperties.getConfig().getLifecycle().isEnabled()) {
 
-			SecretBackendMetadata backend = location.getSecretBackendMetadata();
-			RequestedSecret secret = getRequestedSecret(backend);
+			RequestedSecret secret = getRequestedSecret(location.getSecretBackendMetadata());
 			SecretLeaseContainer container = bootstrap.get(SecretLeaseContainer.class);
 
-			bootstrap.registerIfAbsent(LeasedConfigData.class, ctx -> new LeasedConfigData());
-			return bootstrap.get(LeasedConfigData.class)
-				.getOrLoad(location, secret.getMode(),
-						() -> vaultProperties.isFailFast()
-								? createLeasingPropertySourceFailFast(container, secret, backend)
-								: createLeasingPropertySource(container, secret, backend));
+			Supplier<LeasedPropertySource> factory = () -> vaultProperties.isFailFast()
+					? createLeasingPropertySourceFailFast(container, secret, location)
+					: createLeasingPropertySource(container, secret, location);
+
+			if (container instanceof ConfigDataSecretLeaseContainer managed) {
+				return createConfigData(() -> managed.getOrLoad(secret, location, factory));
+			}
+
+			// We cannot observe unregistration in an application-provided container.
+			return createConfigData(() -> factory.get().source());
 		}
 
 		return createConfigData(() -> {
@@ -272,8 +277,9 @@ public class VaultConfigDataLoader implements ConfigDataLoader<VaultConfigLocati
 
 			SessionManager sessionManager = ctx.isRegistered(SessionManager.class) ? ctx.get(SessionManager.class)
 					: null;
-			SecretLeaseContainer container = vaultConfiguration.createSecretLeaseContainer(ctx.get(VaultTemplate.class),
-					() -> ctx.get(TaskSchedulerWrapper.class).getTaskScheduler(), sessionManager);
+			SecretLeaseContainer container = new ConfigDataSecretLeaseContainer(ctx.get(VaultTemplate.class),
+					ctx.get(TaskSchedulerWrapper.class).getTaskScheduler());
+			vaultConfiguration.configureSecretLeaseContainer(container, sessionManager);
 
 			try {
 				container.afterPropertiesSet();
@@ -296,25 +302,27 @@ public class VaultConfigDataLoader implements ConfigDataLoader<VaultConfigLocati
 		return vaultPropertySource;
 	}
 
-	private PropertySource<?> createLeasingPropertySource(SecretLeaseContainer secretLeaseContainer,
-			RequestedSecret secret, SecretBackendMetadata accessor) {
+	private LeasedPropertySource createLeasingPropertySource(SecretLeaseContainer secretLeaseContainer,
+			RequestedSecret secret, VaultConfigLocation location) {
 
+		SecretBackendMetadata accessor = location.getSecretBackendMetadata();
 		if (accessor instanceof LeasingSecretBackendMetadata) {
 			((LeasingSecretBackendMetadata) accessor).beforeRegistration(secret, secretLeaseContainer);
 		}
 
+		PropertyTransformer transformer = accessor.getPropertyTransformer();
 		LeaseAwareVaultPropertySource propertySource = new LeaseAwareVaultPropertySource(accessor.getName(),
-				secretLeaseContainer, secret, accessor.getPropertyTransformer());
+				secretLeaseContainer, secret, transformer);
 
 		if (accessor instanceof LeasingSecretBackendMetadata) {
 			((LeasingSecretBackendMetadata) accessor).afterRegistration(secret, secretLeaseContainer);
 		}
 
-		return propertySource;
+		return new LeasedPropertySource(location, LeasedPropertySource.getTransformerKey(transformer), propertySource);
 	}
 
-	private PropertySource<?> createLeasingPropertySourceFailFast(SecretLeaseContainer secretLeaseContainer,
-			RequestedSecret secret, SecretBackendMetadata accessor) {
+	private LeasedPropertySource createLeasingPropertySourceFailFast(SecretLeaseContainer secretLeaseContainer,
+			RequestedSecret secret, VaultConfigLocation location) {
 
 		final AtomicReference<Exception> errorRef = new AtomicReference<>();
 
@@ -327,7 +335,7 @@ public class VaultConfigDataLoader implements ConfigDataLoader<VaultConfigLocati
 
 		secretLeaseContainer.addErrorListener(errorListener);
 		try {
-			return createLeasingPropertySource(secretLeaseContainer, secret, accessor);
+			return createLeasingPropertySource(secretLeaseContainer, secret, location);
 		}
 		finally {
 			secretLeaseContainer.removeLeaseErrorListener(errorListener);
@@ -452,23 +460,72 @@ public class VaultConfigDataLoader implements ConfigDataLoader<VaultConfigLocati
 		}
 	}
 
-	private static final class LeasedConfigData {
+	/**
+	 * Retain each live property source for the lifetime of its lease registration.
+	 */
+	private static final class ConfigDataSecretLeaseContainer extends SecretLeaseContainer {
 
-		private final Map<Key, ConfigData> entries = new ConcurrentHashMap<>();
+		private final Map<RequestedSecret, PropertySourceRegistration> registrations = new ConcurrentHashMap<>();
 
-		ConfigData getOrLoad(VaultConfigLocation location, RequestedSecret.Mode mode,
-				Supplier<PropertySource<?>> factory) {
-
-			PropertyTransformer transformer = location.getSecretBackendMetadata().getPropertyTransformer();
-			String prefix = transformer instanceof KeyPrefixPropertyTransformer prefixer
-					? prefixer.getPropertyNamePrefix() : "";
-
-			// Reuse the live source as duplicate registrations do not replay the initial
-			// lease event.
-			return this.entries.computeIfAbsent(new Key(location, mode, prefix), key -> createConfigData(factory));
+		ConfigDataSecretLeaseContainer(VaultOperations operations, TaskScheduler scheduler) {
+			super(operations, scheduler);
 		}
 
-		private record Key(VaultConfigLocation location, RequestedSecret.Mode mode, String prefix) {
+		PropertySource<?> getOrLoad(RequestedSecret secret, VaultConfigLocation location,
+				Supplier<LeasedPropertySource> factory) {
+
+			// Run registration callbacks outside the map computation as they may
+			// unregister the secret.
+			PropertySourceRegistration registration = this.registrations.computeIfAbsent(secret,
+					key -> new PropertySourceRegistration());
+			return registration.getOrLoad(location, factory);
+		}
+
+		@Override
+		public boolean unregister(RequestedSecret secret) {
+			boolean removed = super.unregister(secret);
+			if (removed) {
+				this.registrations.remove(secret);
+			}
+			return removed;
+		}
+
+	}
+
+	private static final class PropertySourceRegistration {
+
+		@Nullable private LeasedPropertySource current;
+
+		synchronized PropertySource<?> getOrLoad(VaultConfigLocation location, Supplier<LeasedPropertySource> factory) {
+
+			// Duplicate registrations do not replay the initial lease event. Keep only
+			// the current mapping as previous sources can miss rotations.
+			if (this.current == null || !this.current.matches(location)) {
+				this.current = factory.get();
+			}
+			return this.current.source();
+		}
+
+	}
+
+	private record LeasedPropertySource(VaultConfigLocation location, Object transformerKey,
+			LeaseAwareVaultPropertySource source) {
+
+		boolean matches(VaultConfigLocation other) {
+			return this.location.equals(other) && this.transformerKey
+				.equals(getTransformerKey(other.getSecretBackendMetadata().getPropertyTransformer()));
+		}
+
+		private static Object getTransformerKey(PropertyTransformer transformer) {
+
+			// Compare built-in mappings by value as they are recreated on each refresh.
+			if (transformer instanceof KeyPrefixPropertyTransformer prefixer) {
+				return prefixer.getPropertyNamePrefix();
+			}
+			if (transformer.getClass() == PropertyNameTransformer.class) {
+				return ((PropertyNameTransformer) transformer).getNameMapping();
+			}
+			return transformer;
 		}
 
 	}
