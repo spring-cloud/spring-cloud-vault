@@ -22,6 +22,8 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -78,6 +80,8 @@ import org.springframework.vault.core.env.LeaseAwareVaultPropertySource;
 import org.springframework.vault.core.lease.SecretLeaseContainer;
 import org.springframework.vault.core.lease.domain.RequestedSecret;
 import org.springframework.vault.core.lease.event.LeaseErrorListener;
+import org.springframework.vault.core.util.PropertyTransformer;
+import org.springframework.vault.core.util.PropertyTransformers.KeyPrefixPropertyTransformer;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestTemplate;
 import org.springframework.web.reactive.function.client.WebClient;
@@ -95,6 +99,7 @@ import org.springframework.web.reactive.function.client.WebClient;
  * {@link BootstrapRegistryInitializer}.
  *
  * @author Mark Paluch
+ * @author iyuzhang
  * @since 3.0
  * @see VaultConfigLocation
  * @see VaultAutoConfiguration
@@ -163,15 +168,16 @@ public class VaultConfigDataLoader implements ConfigDataLoader<VaultConfigLocati
 
 		if (vaultProperties.getConfig().getLifecycle().isEnabled()) {
 
-			RequestedSecret secret = getRequestedSecret(location.getSecretBackendMetadata());
+			SecretBackendMetadata backend = location.getSecretBackendMetadata();
+			RequestedSecret secret = getRequestedSecret(backend);
+			SecretLeaseContainer container = bootstrap.get(SecretLeaseContainer.class);
 
-			if (vaultProperties.isFailFast()) {
-				return new ConfigData(Collections.singleton(createLeasingPropertySourceFailFast(
-						bootstrap.get(SecretLeaseContainer.class), secret, location.getSecretBackendMetadata())));
-			}
-
-			return createConfigData(() -> createLeasingPropertySource(bootstrap.get(SecretLeaseContainer.class), secret,
-					location.getSecretBackendMetadata()));
+			bootstrap.registerIfAbsent(LeasedConfigData.class, ctx -> new LeasedConfigData());
+			return bootstrap.get(LeasedConfigData.class)
+				.getOrLoad(location, secret.getMode(),
+						() -> vaultProperties.isFailFast()
+								? createLeasingPropertySourceFailFast(container, secret, backend)
+								: createLeasingPropertySource(container, secret, backend));
 		}
 
 		return createConfigData(() -> {
@@ -444,6 +450,27 @@ public class VaultConfigDataLoader implements ConfigDataLoader<VaultConfigLocati
 		catch (ClassNotFoundException e) {
 			return null;
 		}
+	}
+
+	private static final class LeasedConfigData {
+
+		private final Map<Key, ConfigData> entries = new ConcurrentHashMap<>();
+
+		ConfigData getOrLoad(VaultConfigLocation location, RequestedSecret.Mode mode,
+				Supplier<PropertySource<?>> factory) {
+
+			PropertyTransformer transformer = location.getSecretBackendMetadata().getPropertyTransformer();
+			String prefix = transformer instanceof KeyPrefixPropertyTransformer prefixer
+					? prefixer.getPropertyNamePrefix() : "";
+
+			// Reuse the live source as duplicate registrations do not replay the initial
+			// lease event.
+			return this.entries.computeIfAbsent(new Key(location, mode, prefix), key -> createConfigData(factory));
+		}
+
+		private record Key(VaultConfigLocation location, RequestedSecret.Mode mode, String prefix) {
+		}
+
 	}
 
 	/**

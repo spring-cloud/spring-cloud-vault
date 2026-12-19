@@ -20,16 +20,22 @@ import java.util.Collections;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.SpringBootConfiguration;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
+import org.springframework.cloud.context.refresh.ContextRefresher;
 import org.springframework.cloud.vault.util.IntegrationTestSupport;
 import org.springframework.cloud.vault.util.Settings;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.core.env.ConfigurableEnvironment;
 import org.springframework.vault.core.VaultKeyValueOperationsSupport;
 import org.springframework.vault.core.VaultOperations;
+import org.springframework.vault.core.env.LeaseAwareVaultPropertySource;
+import org.springframework.vault.core.lease.SecretLeaseContainer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.fail;
@@ -38,6 +44,7 @@ import static org.assertj.core.api.Assertions.fail;
  * Integration tests for {@link VaultConfigDataLoader}.
  *
  * @author Mark Paluch
+ * @author iyuzhang
  */
 public class VaultConfigDataLoaderIntegrationTests extends IntegrationTestSupport {
 
@@ -79,6 +86,55 @@ public class VaultConfigDataLoaderIntegrationTests extends IntegrationTestSuppor
 				"--spring.cloud.vault.token=" + Settings.token().getToken())) {
 
 			assertThat(context.getEnvironment().getProperty("example.key")).isEqualTo("versioned");
+		}
+	}
+
+	@Test
+	public void shouldReloadPropertiesWithoutLeaseManagement() {
+
+		SpringApplication application = new SpringApplication(Config.class);
+		application.setWebApplicationType(WebApplicationType.NONE);
+
+		try (ConfigurableApplicationContext context = application.run(
+				"--spring.config.import=vault:///secret/my-config-loader",
+				"--spring.cloud.vault.config.lifecycle.enabled=false")) {
+
+			assertThat(context.getEnvironment().getProperty("default-key")).isEqualTo("default");
+			prepare().getVaultOperations()
+				.write("secret/my-config-loader", Collections.singletonMap("default-key", "updated"));
+			context.getBean(ContextRefresher.class).refresh();
+			assertThat(context.getEnvironment().getProperty("default-key")).isEqualTo("updated");
+		}
+	}
+
+	@ParameterizedTest
+	@ValueSource(booleans = { false, true })
+	public void shouldRetainLeasedPropertiesAcrossRefresh(boolean failFast) {
+
+		SpringApplication application = new SpringApplication(Config.class);
+		application.setWebApplicationType(WebApplicationType.NONE);
+
+		try (ConfigurableApplicationContext context = application.run(
+				"--spring.config.import=vault:///versioned/my-versioned-path?prefix=example.",
+				"--spring.cloud.vault.fail-fast=" + failFast)) {
+
+			ConfigurableEnvironment environment = context.getEnvironment();
+			ContextRefresher refresher = context.getBean(ContextRefresher.class);
+			LeaseAwareVaultPropertySource source = (LeaseAwareVaultPropertySource) environment.getPropertySources()
+				.get("versioned/my-versioned-path");
+
+			assertThat(environment.getProperty("example.key")).isEqualTo("versioned");
+			assertThat(refresher.refresh()).doesNotContain("example.key");
+			assertThat(environment.getPropertySources().get("versioned/my-versioned-path")).isSameAs(source);
+			assertThat(environment.getProperty("example.key")).isEqualTo("versioned");
+
+			prepare().getVaultOperations()
+				.opsForKeyValue("versioned", VaultKeyValueOperationsSupport.KeyValueBackend.KV_2)
+				.put("my-versioned-path", Collections.singletonMap("key", "rotated"));
+			context.getBean(SecretLeaseContainer.class).rotate(source.getRequestedSecret());
+			assertThat(environment.getProperty("example.key")).isEqualTo("rotated");
+			assertThat(refresher.refresh()).doesNotContain("example.key");
+			assertThat(environment.getProperty("example.key")).isEqualTo("rotated");
 		}
 	}
 
