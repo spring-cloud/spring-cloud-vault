@@ -32,6 +32,7 @@ import org.springframework.vault.core.util.PropertyTransformer;
  * value. Key name translation will leave other, not specified key names untouched.
  *
  * @author Mark Paluch
+ * @author iyuzhang
  */
 public class PropertyNameTransformer implements PropertyTransformer {
 
@@ -55,6 +56,10 @@ public class PropertyNameTransformer implements PropertyTransformer {
 		Assert.hasText(targetKeyName, "Target key name must not be empty");
 
 		this.nameMapping.put(sourceKeyName, targetKeyName);
+	}
+
+	Map<String, String> getNameMapping() {
+		return Map.copyOf(this.nameMapping);
 	}
 
 	@Override

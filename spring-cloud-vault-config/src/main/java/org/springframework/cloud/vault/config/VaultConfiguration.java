@@ -57,6 +57,7 @@ import org.springframework.web.client.RestClient;
  * Support class for Vault configuration providing utility methods.
  *
  * @author Mark Paluch
+ * @author iyuzhang
  * @since 3.0
  */
 final class VaultConfiguration {
@@ -200,18 +201,19 @@ final class VaultConfiguration {
 	SecretLeaseContainer createSecretLeaseContainer(VaultOperations vaultOperations,
 			Supplier<TaskScheduler> taskSchedulerSupplier, @Nullable SessionManager sessionManager) {
 
-		VaultProperties.ConfigLifecycle lifecycle = this.vaultProperties.getConfig().getLifecycle();
-
 		SecretLeaseContainer container = new SecretLeaseContainer(vaultOperations, taskSchedulerSupplier.get());
+		configureSecretLeaseContainer(container, sessionManager);
+		return container;
+	}
+
+	void configureSecretLeaseContainer(SecretLeaseContainer container, @Nullable SessionManager sessionManager) {
 
 		if (sessionManager instanceof AuthenticationEventMulticaster am) {
 			am.addAuthenticationListener(container.getAuthenticationListener());
 			am.addErrorListener(container.getAuthenticationErrorListener());
 		}
 
-		customizeContainer(lifecycle, container);
-
-		return container;
+		customizeContainer(this.vaultProperties.getConfig().getLifecycle(), container);
 	}
 
 	static ThreadPoolTaskScheduler createScheduler() {
