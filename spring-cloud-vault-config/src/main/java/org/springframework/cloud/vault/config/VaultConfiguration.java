@@ -78,8 +78,11 @@ final class VaultConfiguration {
 		KeyStoreConfiguration trustStore = KeyStoreConfiguration.unconfigured();
 
 		if (ssl.getKeyStore() != null) {
-			if (StringUtils.hasText(ssl.getKeyStorePassword())) {
-				keyStore = KeyStoreConfiguration.of(ssl.getKeyStore(), ssl.getKeyStorePassword().toCharArray());
+			// an empty password is a valid key store password, for example for
+			// certificates exported from Azure Key Vault
+			String keyStorePassword = ssl.getKeyStorePassword();
+			if (keyStorePassword != null) {
+				keyStore = KeyStoreConfiguration.of(ssl.getKeyStore(), keyStorePassword.toCharArray());
 			}
 			else {
 				keyStore = KeyStoreConfiguration.of(ssl.getKeyStore());
