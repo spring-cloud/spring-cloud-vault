@@ -16,22 +16,35 @@
 
 package org.springframework.cloud.vault.ssl;
 
+import java.util.Map;
+
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.AutoConfigureAfter;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
+import org.springframework.boot.autoconfigure.condition.AnyNestedCondition;
+import org.springframework.boot.autoconfigure.condition.ConditionMessage;
+import org.springframework.boot.autoconfigure.condition.ConditionOutcome;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnSingleCandidate;
+import org.springframework.boot.autoconfigure.condition.SpringBootCondition;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.boot.context.properties.bind.BindResult;
+import org.springframework.boot.context.properties.bind.Bindable;
+import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.cloud.vault.config.VaultAutoConfiguration;
 import org.springframework.cloud.vault.config.VaultAutoConfiguration.TaskSchedulerWrapper;
 import org.springframework.cloud.vault.config.VaultProperties;
 import org.springframework.cloud.vault.config.VaultReactiveAutoConfiguration;
 import org.springframework.cloud.vault.ssl.VaultSslBundlesProperties.Lifecycle;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.ConditionContext;
+import org.springframework.context.annotation.Conditional;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
+import org.springframework.core.type.AnnotatedTypeMetadata;
 import org.springframework.vault.core.VaultOperations;
 import org.springframework.vault.core.certificate.CertificateAuthority;
 import org.springframework.vault.core.certificate.CertificateBundleStore;
@@ -53,6 +66,7 @@ import org.springframework.vault.core.certificate.VersionedCertificateBundleStor
 @EnableConfigurationProperties({ VaultProperties.class, VaultSslBundlesProperties.class })
 @AutoConfigureAfter({ VaultAutoConfiguration.class, VaultReactiveAutoConfiguration.class })
 @ConditionalOnSingleCandidate(VaultOperations.class)
+@Conditional(VaultSslBundleAutoConfiguration.VaultSslBundlesCondition.class)
 @Order(Ordered.LOWEST_PRECEDENCE - 5)
 public class VaultSslBundleAutoConfiguration {
 
@@ -105,6 +119,52 @@ public class VaultSslBundleAutoConfiguration {
 		DefaultVaultSslBundleRegistry vaultSslBundleRegistry = new DefaultVaultSslBundleRegistry();
 		registrars.orderedStream().forEach(registrar -> registrar.register(vaultSslBundleRegistry));
 		return new VaultCertificateContainerSslBundleRegistrar(certificateContainer, vaultSslBundleRegistry);
+	}
+
+	static class VaultSslBundlesCondition extends AnyNestedCondition {
+
+		VaultSslBundlesCondition() {
+			super(ConfigurationPhase.REGISTER_BEAN);
+		}
+
+		@Conditional(OnVaultSslBundlePropertiesCondition.class)
+		static class HasSslBundleProperties {
+
+		}
+
+		@ConditionalOnBean(VaultSslBundleRegistrar.class)
+		static class HasVaultSslBundleRegistrar {
+
+		}
+
+		@ConditionalOnBean(CertificateRegistrar.class)
+		static class HasCertificateRegistrar {
+
+		}
+
+	}
+
+	static class OnVaultSslBundlePropertiesCondition extends SpringBootCondition {
+
+		@Override
+		public ConditionOutcome getMatchOutcome(ConditionContext context, AnnotatedTypeMetadata metadata) {
+			ConditionMessage.Builder message = ConditionMessage.forCondition("Vault SSL Bundles");
+			Binder binder = Binder.get(context.getEnvironment());
+			if (hasNonEmptyMap(binder, "spring.cloud.vault.ssl.bundle")) {
+				return ConditionOutcome.match(message.foundExactly("property spring.cloud.vault.ssl.bundle"));
+			}
+			if (hasNonEmptyMap(binder, "spring.cloud.vault.ssl.trust-bundle")) {
+				return ConditionOutcome.match(message.foundExactly("property spring.cloud.vault.ssl.trust-bundle"));
+			}
+			return ConditionOutcome.noMatch(message.didNotFind("property")
+				.items("spring.cloud.vault.ssl.bundle", "spring.cloud.vault.ssl.trust-bundle"));
+		}
+
+		private boolean hasNonEmptyMap(Binder binder, String name) {
+			BindResult<Map<String, Object>> result = binder.bind(name, Bindable.mapOf(String.class, Object.class));
+			return result.isBound() && !result.get().isEmpty();
+		}
+
 	}
 
 }
